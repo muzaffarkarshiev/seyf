@@ -64,6 +64,9 @@ form.ai-in{display:flex;gap:8px;padding:10px;border-top:1px solid var(--line);ma
 .btn.primary{background:linear-gradient(135deg,var(--ac),#5b8cff);border-color:transparent;box-shadow:0 8px 24px rgba(124,92,255,.35)}
 .btn.danger{background:rgba(239,68,68,.15);border-color:rgba(239,68,68,.35);color:#fca5a5}
 .link{background:none;border:0;color:var(--mu);font:inherit;font-size:13px;margin-top:14px;cursor:pointer;text-decoration:underline}
+#cloudBtn{color:#a5b4fc;font-size:14px}
+.steps{margin:10px 0 0 18px;line-height:1.7;font-size:14px;color:#cbd2e1}
+.steps a{color:#a5b4fc}
 .msg{min-height:20px;margin-top:10px;color:#fca5a5;font-size:14px}
 .note{margin-top:8px;font-size:13px;line-height:1.5;color:#fcd34d;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.2);padding:10px 12px;border-radius:12px;text-align:left}
 .shake{animation:sh .4s}
@@ -162,6 +165,7 @@ iframe.pv{width:100%;height:70vh;border:0;background:#fff}
     </form>
     <p id="lockMsg" class="msg"></p>
     <p id="lockNote" class="note" hidden>⚠️ Kodni unutmang! Kodsiz ma'lumotlarni hech kim, hatto siz ham tiklay olmaysiz.</p>
+    <button class="link" id="cloudBtn">☁️ Boshqa qurilmadagi seyfimga kirish</button><br>
     <button class="link" id="lockImp">📥 Zaxira nusxadan tiklash</button>
   </div>
 </section>
@@ -170,6 +174,7 @@ iframe.pv{width:100%;height:70vh;border:0;background:#fff}
   <header class="top glass">
     <button id="homeBtn" class="brand">🔐 <b>Seyf</b></button>
     <div class="search"><input id="q" type="search" placeholder="🔍 Qidirish..." autocomplete="off"></div>
+    <button class="icon" id="syncBtn" title="Bulut" hidden>☁️</button>
     <button class="icon" id="setBtn" title="Sozlamalar">⚙️</button>
     <button class="icon" id="lockNow" title="Qulflash">🔒</button>
   </header>
@@ -225,6 +230,7 @@ const $=s=>document.querySelector(s);
 const main=$('#main'),modalEl=$('#modal'),mbox=$('#mbox'),fileIn=$('#fileIn'),impIn=$('#impIn');
 const enc=new TextEncoder(),dec=new TextDecoder();
 const LOCK_MIN=5,MAXF=300*1024*1024,ITER=310000;
+let smap={},syncQ=[],syncBusy=false,cloudMode=false;
 let db,key=null,cfg=null,pendingKey=null,pendingCfg=null,items=[],cur=null,setup=false,timer,pvUrl=null,tt,qType='all';
 const thumbs=new Map();
 
@@ -273,8 +279,8 @@ async function totpCheck(secret,code){code=String(code).replace(/\s/g,'');if(!/^
 async function sha(t){return b64(await crypto.subtle.digest('SHA-256',enc.encode(t)))}
 const recNorm=s=>String(s).toUpperCase().replace(/[^A-Z0-9]/g,'');
 async function loadCfg(k){const c=await dbGet('meta','cfg');if(!c)return{};try{return await decJSON(k,c)}catch{return{}}}
-async function saveCfg(){await dbPut('meta','cfg',await encJSON(key,cfg))}
-function showStep(two){$('#lockForm').hidden=two;$('#tfaForm').hidden=!two;$('#lockImp').hidden=two;if(two){$('#lockNote').hidden=true;$('#lockSub').textContent='Kirish kodi to\'g\'ri ✅';$('#tfaCode').value='';setTimeout(()=>$('#tfaCode').focus(),50)}}
+async function saveCfg(){await dbPut('meta','cfg',await encJSON(key,cfg));enqueue({k:'meta',id:''})}
+function showStep(two){$('#lockForm').hidden=two;$('#tfaForm').hidden=!two;$('#lockImp').hidden=two;$('#cloudBtn').hidden=two;if(two){$('#lockNote').hidden=true;$('#lockSub').textContent='Kirish kodi to\'g\'ri ✅';$('#tfaCode').value='';setTimeout(()=>$('#tfaCode').focus(),50)}}
 $('#tfaBack').onclick=()=>{pendingKey=pendingCfg=null;initLock()};
 $('#tfaForm').onsubmit=async e=>{
   e.preventDefault();if(!pendingKey)return initLock();
@@ -283,11 +289,11 @@ $('#tfaForm').onsubmit=async e=>{
   if(!ok&&recNorm(v).length===8){const h=await sha(recNorm(v)),i=tf.rec.indexOf(h);if(i>=0){tf.rec.splice(i,1);ok=used=true}}
   if(!ok){t.n++;if(t.n>=5)t.until=Date.now()+30000*(t.n-4);setTries(t);$('#tfaCode').value='';return fail(`Tekshiruv kodi noto'g'ri (${Math.min(t.n,5)}/5)`)}
   setTries({n:0,until:0});key=pendingKey;cfg=pendingCfg;pendingKey=pendingCfg=null;
-  if(used)await saveCfg();await enterApp();
+  await enterApp();if(used)await saveCfg();
   if(used)toast(`Zaxira kod ishlatildi. ${cfg.totp.rec.length} ta qoldi`);
 };
 async function initLock(){
-  showStep(false);pendingKey=pendingCfg=null;
+  showStep(false);pendingKey=pendingCfg=null;cloudMode=false;$('#cloudBtn').textContent='☁️ Boshqa qurilmadagi seyfimga kirish';
   const m=await dbGet('meta','m');setup=!m;
   $('#pin2').hidden=!setup;$('#pin2').required=setup;$('#lockNote').hidden=!setup;
   $('#lockSub').textContent=setup?"Yangi kirish kodini o'ylab toping":'Kirish kodini kiriting';
@@ -299,6 +305,7 @@ async function initLock(){
 function fail(msg){const c=$('#lockCard');$('#lockMsg').textContent=msg;c.classList.remove('shake');void c.offsetWidth;c.classList.add('shake')}
 $('#lockForm').onsubmit=async e=>{
   e.preventDefault();const p1=$('#pin1').value,btn=$('#lockBtn');
+  if(cloudMode)return cloudLogin(p1);
   if(setup){
     if(p1.length<4)return fail('Kod kamida 4 belgidan iborat bo\'lsin');
     if(p1!==$('#pin2').value)return fail('Kodlar bir xil emas');
@@ -318,18 +325,55 @@ $('#lockForm').onsubmit=async e=>{
   catch{t.n++;if(t.n>=5)t.until=Date.now()+30000*(t.n-4);setTries(t);$('#pin1').value='';fail(t.n>=5?`Kod noto'g'ri. ${30*(t.n-4)} soniya kuting`:`Kod noto'g'ri (${t.n}/5)`)}
   finally{btn.disabled=false;btn.textContent=setup?'Yaratish':'Kirish'}
 };
+function setCloudMode(){
+  cloudMode=true;showStep(false);$('#pin2').hidden=true;$('#pin2').required=false;$('#lockNote').hidden=true;$('#lockMsg').textContent='';
+  $('#lockSub').textContent='☁️ Bulutdagi seyfingizga kirish';$('#pin1').placeholder='Seyf parolingiz';$('#lockBtn').textContent='Bulutdan kirish';
+  $('#cloudBtn').textContent='← Orqaga';setTimeout(()=>$('#pin1').focus(),50);
+}
+$('#cloudBtn').onclick=()=>cloudMode?initLock():setCloudMode();
+async function fetchPub(){
+  const p=pubRepo(),urls=[];
+  if(p)urls.push(`https://raw.githubusercontent.com/${p.owner}/${p.repo}/main/sync.json?t=${Date.now()}`);
+  urls.push('sync.json?t='+Date.now());
+  for(const u of urls){try{const r=await fetch(u,{cache:'no-store'});if(r.ok){const j=await r.json();if(j&&j.app==='seyf-sync')return j}}catch{}}
+  return null;
+}
+async function cloudLogin(pw){
+  const t=tries(),btn=$('#lockBtn');
+  if(Date.now()<t.until)return fail(`Juda ko'p urinish. ${Math.ceil((t.until-Date.now())/1000)} soniya kuting`);
+  btn.disabled=true;btn.textContent='Bulutga ulanmoqda...';
+  try{
+    const pub=await fetchPub();if(!pub)return fail("Bulutda seyf topilmadi. Avval asosiy qurilmada ⚙️ → ☁️ Bulut sinxronlashni yoqing");
+    const salt=unb64(pub.salt);let k,s;
+    try{k=await deriveKey(pw,salt);s=await decJSON(k,{iv:unb64(pub.enc.iv),data:unb64(pub.enc.data).buffer})}
+    catch{t.n++;if(t.n>=5)t.until=Date.now()+30000*(t.n-4);setTries(t);$('#pin1').value='';return fail(`Parol noto'g'ri (${Math.min(t.n,5)}/5)`)}
+    setTries({n:0,until:0});
+    let mj;try{mj=await (await gh(`/repos/${s.owner}/${s.repo}/contents/vault/meta.json`,{headers:{Accept:'application/vnd.github.raw'}},s.token)).json()}
+    catch(e){return fail(e.status===401?"GitHub token muddati tugagan. Asosiy qurilmada tokenni yangilang":"Bulutga ulanib bo'lmadi. Internetni tekshiring")}
+    const verifier={iv:unb64(mj.verifier.iv),data:unb64(mj.verifier.data).buffer};
+    try{await decJSON(k,verifier)}catch{return fail("Bulutdagi seyf boshqa parol bilan himoyalangan")}
+    let c={};const cr=mj.cfg?{iv:unb64(mj.cfg.iv),data:unb64(mj.cfg.data).buffer}:null;if(cr)try{c=await decJSON(k,cr)}catch{}
+    c.sync={owner:s.owner,repo:s.repo,token:s.token};
+    if(!setup&&!confirm("Bu qurilmadagi eski seyf bulutdagi seyf bilan almashtiriladi. Davom etasizmi?"))return;
+    await writeAll({meta:[['m',{salt,verifier}],['cfg',await encJSON(k,c)],['smap',{}],['sq',[]]]},true);
+    cloudMode=false;$('#pin1').value='';
+    if(c.totp){pendingKey=k;pendingCfg=c;showStep(true);return}
+    key=k;cfg=c;await enterApp();toast('☁️ Bulutdan yuklanmoqda...');
+  }finally{btn.disabled=false;if(cloudMode)btn.textContent='Bulutdan kirish'}
+}
 async function enterApp(){
   items=[];
   for(const[,v]of await dbAll('items')){try{items.push(await decJSON(key,v))}catch{}}
   $('#lock').hidden=true;$('#app').hidden=false;$('#pin1').value='';$('#pin2').value='';
-  renderHome();bump();
+  smap=await dbGet('meta','smap')||{};syncQ=await dbGet('meta','sq')||[];
+  renderHome();bump();setSync('ok');if(syncOn())syncPull();
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch{}
 }
 function lock(){
-  key=null;cfg=null;items=[];cur=null;clearTimeout(timer);closeLB();aiReset();
+  key=null;cfg=null;items=[];cur=null;smap={};syncQ=[];clearTimeout(timer);closeLB();aiReset();$('#syncBtn').hidden=true;
   for(const u of thumbs.values())URL.revokeObjectURL(u);thumbs.clear();
   closeModal();main.innerHTML='';$('#q').value='';
-  $('#app').hidden=true;$('#lock').hidden=false;initLock();
+  $('#app').hidden=true;$('#lock').hidden=false;return initLock();
 }
 function bump(){clearTimeout(timer);if(key)timer=setTimeout(()=>{lock();toast('Xavfsizlik uchun qulflandi 🔒')},LOCK_MIN*60000)}
 ['pointerdown','keydown','scroll','touchstart'].forEach(ev=>addEventListener(ev,bump,{passive:true}));
@@ -443,15 +487,17 @@ lbStage.addEventListener('touchend',e=>{if(lbX===null)return;const dx=e.changedT
 addEventListener('keydown',e=>{if(lb.hidden)return;if(e.key==='ArrowLeft')lbGo(-1);else if(e.key==='ArrowRight')lbGo(1);else if(e.key==='Escape')closeLB()});
 
 /* ---------- Amallar ---------- */
-async function getBlob(it){const o=await dbGet('blobs',it.id);return new Blob([await decBuf(key,o)],{type:it.mime})}
-async function saveMeta(m){await dbPut('items',m.id,await encJSON(key,m));const i=items.findIndex(x=>x.id===m.id);i>=0?items[i]=m:items.push(m)}
+async function getBlob(it){let o=await dbGet('blobs',it.id);
+  if(!o&&syncOn()){try{o=unpack(await ghRaw('vault/blobs/'+it.id))}catch(e){if(e.status===404)toast("Bu fayl bulutda yo'q (40 MB dan katta fayllar faqat yuklangan qurilmada turadi)");throw e}await dbPut('blobs',it.id,o)}
+  return new Blob([await decBuf(key,o)],{type:it.mime})}
+async function saveMeta(m){await dbPut('items',m.id,await encJSON(key,m));enqueue({k:'item',id:m.id});const i=items.findIndex(x=>x.id===m.id);i>=0?items[i]=m:items.push(m)}
 async function addFiles(files){
   if(!cur)return toast("Avval bo'limni tanlang");
   files=[...files];let n=0,i=0;
   for(const f of files){
     i++;if(f.size>MAXF){toast(`${f.name}: juda katta (maks. 300 MB)`);continue}
     toast(`Shifrlanmoqda ${i}/${files.length}...`,true);
-    try{const id=uid();await dbPut('blobs',id,await encBuf(key,await f.arrayBuffer()));
+    try{const id=uid();await dbPut('blobs',id,await encBuf(key,await f.arrayBuffer()));enqueue({k:'blob',id});
       await saveMeta({id,section:cur,type:'file',title:f.name,mime:f.type||guessMime(f.name),size:f.size,created:Date.now()});n++}
     catch(e){console.error(e);toast('Xato: qurilmada joy yetmasligi mumkin');return refresh()}
   }
@@ -459,7 +505,7 @@ async function addFiles(files){
 }
 async function remove(it){
   if(!confirm(`«${it.title||'Nomsiz'}» o'chirilsinmi? Qaytarib bo'lmaydi.`))return false;
-  await dbDel('items',it.id);if(it.type==='file'){await dbDel('blobs',it.id);if(thumbs.has(it.id)){URL.revokeObjectURL(thumbs.get(it.id));thumbs.delete(it.id)}}
+  await dbDel('items',it.id);enqueue({k:'item',id:it.id,del:true});if(it.type==='file'){enqueue({k:'blob',id:it.id,del:true});await dbDel('blobs',it.id);if(thumbs.has(it.id)){URL.revokeObjectURL(thumbs.get(it.id));thumbs.delete(it.id)}}
   items=items.filter(x=>x.id!==it.id);refresh();toast("O'chirildi");return true;
 }
 async function copy(t){try{await navigator.clipboard.writeText(t||'');toast('Nusxalandi 📋')}catch{toast("Nusxalab bo'lmadi")}}
@@ -502,11 +548,11 @@ addEventListener('keydown',e=>{if(e.key==='Escape'&&!modalEl.hidden)closeModal()
 async function settings(){
   let st='';try{const e=await navigator.storage.estimate();st=`<p class="meta">Brauzer xotirasi: ${fmtSize(e.usage)} / ${fmtSize(e.quota)}</p><div class="bar"><i style="width:${Math.min(100,e.usage/e.quota*100).toFixed(1)}%"></i></div>`}catch{}
   modal(`<h3>⚙️ Sozlamalar</h3>${st}
-  <div class="set" style="margin-top:16px"><button class="btn" id="sTfa">🛡️ 2 bosqichli tekshiruv: <b style="margin-left:auto;color:${cfg.totp?'#4ade80':'#fca5a5'}">${cfg.totp?'Yoqilgan':"O'chiq"}</b></button><button class="btn" id="sAi">✨ AI yordamchi: <b style="margin-left:auto;color:var(--mu)">${cfg.ai&&cfg.ai.key?'Claude':'Mahalliy'}</b></button><button class="btn" id="sExp">💾 Zaxira nusxa olish</button><button class="btn" id="sImp">📥 Zaxiradan tiklash</button><button class="btn" id="sPin">🔑 Kirish kodini almashtirish</button><button class="btn danger" id="sWipe">🗑️ Hamma ma'lumotni o'chirish</button></div>
-  <p class="note" style="margin-top:16px">🔒 Ma'lumotlar faqat shu qurilma va brauzerda shifrlangan holda saqlanadi, internetga yuborilmaydi. Yo'qotmaslik va boshqa qurilmaga o'tkazish uchun vaqti-vaqti bilan zaxira nusxa oling. Sayt ${LOCK_MIN} daqiqa harakatsizlikdan keyin o'zi qulflanadi.</p>
+  <div class="set" style="margin-top:16px"><button class="btn" id="sTfa">🛡️ 2 bosqichli tekshiruv: <b style="margin-left:auto;color:${cfg.totp?'#4ade80':'#fca5a5'}">${cfg.totp?'Yoqilgan':"O'chiq"}</b></button><button class="btn" id="sCloud">☁️ Bulut sinxronlash: <b style="margin-left:auto;color:${syncOn()?'#4ade80':'#fca5a5'}">${syncOn()?'Yoqilgan':"O'chiq"}</b></button><button class="btn" id="sAi">✨ AI yordamchi: <b style="margin-left:auto;color:var(--mu)">${cfg.ai&&cfg.ai.key?'Claude':'Mahalliy'}</b></button><button class="btn" id="sExp">💾 Zaxira nusxa olish</button><button class="btn" id="sImp">📥 Zaxiradan tiklash</button><button class="btn" id="sPin">🔑 Kirish kodini almashtirish</button><button class="btn danger" id="sWipe">🗑️ Hamma ma'lumotni o'chirish</button></div>
+  <p class="note" style="margin-top:16px">🔒 ${syncOn()?"Ma'lumotlar shifrlangan holda shu qurilmada va maxfiy GitHub repozitoriyingizda saqlanadi.":"Ma'lumotlar faqat shu qurilma va brauzerda shifrlangan holda saqlanadi. Boshqa qurilmalardan kirish uchun ☁️ Bulut sinxronlashni yoqing."} Sayt ${LOCK_MIN} daqiqa harakatsizlikdan keyin o'zi qulflanadi.</p>
   <div class="row"><button class="btn" data-close>Yopish</button></div>`);
   $('#sExp').onclick=exportAll;$('#sImp').onclick=()=>impIn.click();$('#sPin').onclick=changePin;$('#sWipe').onclick=wipe;
-  $('#sTfa').onclick=()=>cfg.totp?tfaManage():tfaSetup();$('#sAi').onclick=aiSettings;
+  $('#sTfa').onclick=()=>cfg.totp?tfaManage():tfaSetup();$('#sAi').onclick=aiSettings;$('#sCloud').onclick=cloudSettings;
 }
 const fmtRec=c=>c.slice(0,4)+'-'+c.slice(4);
 function tfaSetup(){
@@ -580,6 +626,7 @@ function changePin(){
   <p class="msg" id="pm"></p><div class="row"><button type="button" class="btn" data-close>Bekor qilish</button><button class="btn primary" id="pbtn">Almashtirish</button></div></form>`);
   $('#pf').onsubmit=async e=>{e.preventDefault();const pm=$('#pm'),c1=$('#c1').value;
     if(c1.length<4)return pm.textContent='Kamida 4 belgi';
+    if(syncOn()&&!strongPw(c1))return pm.textContent='Bulut yoqilgan: parol kamida 10 belgi, harf va raqam aralash bo\'lsin';
     if(c1!==$('#c2').value)return pm.textContent='Yangi kodlar bir xil emas';
     $('#pbtn').disabled=true;const m=await dbGet('meta','m');
     try{await decJSON(await deriveKey($('#c0').value,m.salt),m.verifier)}catch{$('#pbtn').disabled=false;return pm.textContent="Hozirgi kod noto'g'ri"}
@@ -590,12 +637,144 @@ function changePin(){
       for(const it of items)w.items.push([it.id,await encJSON(nk,it)]);
       for(const[k,v]of await dbAll('blobs'))w.blobs.push([k,await encBuf(nk,await decBuf(key,v))]);
       await writeAll(w);key=nk;closeModal();toast('Kod almashtirildi ✅');
+      if(syncOn()){const ops=[{k:'meta',id:''},{k:'pub',id:''}];for(const it of items){if(it.type==='file')ops.push({k:'blob',id:it.id});ops.push({k:'item',id:it.id})}enqueue(...ops)}
     }catch(e){console.error(e);$('#pbtn').disabled=false;toast("Xato yuz berdi, kod o'zgarmadi")}
   };
 }
 async function wipe(){
-  const t=prompt("Hamma ma'lumot butunlay o'chadi va qaytarib bo'lmaydi.\nTasdiqlash uchun OCHIRISH deb yozing:");
+  const t=prompt(syncOn()?"Shu qurilmadagi nusxa o'chadi (bulutdagi seyf qoladi).\nTasdiqlash uchun OCHIRISH deb yozing:":"Hamma ma'lumot butunlay o'chadi va qaytarib bo'lmaydi.\nTasdiqlash uchun OCHIRISH deb yozing:");
   if(t!=='OCHIRISH')return;await writeAll({},true);setTries({n:0,until:0});lock();toast("Hammasi o'chirildi");
+}
+
+/* ---------- Bulut sinxronlash (maxfiy GitHub repo, uchdan-uchgacha shifrlangan) ---------- */
+const CLOUD_MAX=40*1024*1024,GH='https://api.github.com';
+const pubRepo=()=>{if(window.__seyfPub)return window.__seyfPub;const h=location.hostname,r=location.pathname.split('/').filter(Boolean)[0];return h.endsWith('.github.io')&&r?{owner:h.split('.')[0],repo:r}:null};
+const syncOn=()=>!!(cfg&&cfg.sync&&cfg.sync.token);
+const strongPw=p=>p.length>=10&&/[a-zA-Z]/.test(p)&&/\d/.test(p);
+function pack(o){const iv=new Uint8Array(o.iv),d=new Uint8Array(o.data),u=new Uint8Array(iv.length+d.length);u.set(iv);u.set(d,iv.length);return u}
+function unpack(u){return{iv:u.slice(0,12),data:u.slice(12).buffer}}
+async function gh(path,opt={},tok){
+  const r=await fetch(path.startsWith('http')?path:GH+path,{...opt,cache:'no-store',headers:{Authorization:'Bearer '+(tok||cfg.sync.token),Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(opt.headers||{})}});
+  if(!r.ok){const e=new Error('GitHub '+r.status);e.status=r.status;throw e}return r;
+}
+const rp=()=>`/repos/${cfg.sync.owner}/${cfg.sync.repo}`;
+async function ghSha(path,base,tok){try{return(await (await gh(`${base||rp()}/contents/${path}`,{},tok)).json()).sha}catch(e){if(e.status===404)return null;throw e}}
+async function ghPut(path,bytes,base,track=true){
+  const url=`${base||rp()}/contents/${path}`,body={message:'seyf: '+path,content:b64(bytes)};
+  const sha=track?smap[path]:await ghSha(path,base);if(sha)body.sha=sha;
+  let r;try{r=await gh(url,{method:'PUT',body:JSON.stringify(body)})}
+  catch(e){if(e.status!==409&&e.status!==422)throw e;const s2=await ghSha(path,base);if(s2)body.sha=s2;else delete body.sha;r=await gh(url,{method:'PUT',body:JSON.stringify(body)})}
+  const j=await r.json();if(track)smap[path]=j.content.sha;
+}
+async function ghDel(path){const sha=smap[path]||await ghSha(path);if(sha){try{await gh(`${rp()}/contents/${path}`,{method:'DELETE',body:JSON.stringify({message:'seyf: del '+path,sha})})}catch(e){if(e.status!==404&&e.status!==409)throw e}}delete smap[path]}
+async function ghRaw(path){return new Uint8Array(await (await gh(`${rp()}/contents/${path}`,{headers:{Accept:'application/vnd.github.raw'}})).arrayBuffer())}
+async function metaPack(){const m=await dbGet('meta','m'),c=await dbGet('meta','cfg'),pk=o=>({iv:b64(o.iv),data:b64(o.data)});return{v:1,salt:b64(m.salt),verifier:pk(m.verifier),cfg:c?pk(c):null}}
+async function writePub(tok){
+  const p=pubRepo();if(!p)throw Object.assign(new Error('pub'),{status:-1});
+  const m=await dbGet('meta','m'),e=await encJSON(key,{owner:cfg.sync.owner,repo:cfg.sync.repo,token:cfg.sync.token});
+  await ghPut('sync.json',enc.encode(JSON.stringify({app:'seyf-sync',v:1,iter:ITER,salt:b64(m.salt),enc:{iv:b64(e.iv),data:b64(e.data)}})),`/repos/${p.owner}/${p.repo}`,false);
+}
+const saveSync=()=>Promise.all([dbPut('meta','smap',smap),dbPut('meta','sq',syncQ)]);
+function enqueue(...ops){if(!syncOn())return;for(const op of ops){syncQ=syncQ.filter(x=>!(x.k===op.k&&x.id===op.id));syncQ.push(op)}dbPut('meta','sq',syncQ);runSync()}
+function setSync(st,title){const b=$('#syncBtn');b.hidden=!syncOn();b.textContent=st==='busy'?'⏳':st==='err'?'⚠️':'☁️';b.title=title||({busy:'Sinxronlanmoqda...',err:'Sinxronlashda xato — qayta urinish uchun bosing',ok:'Bulut bilan sinxron ✓'}[st]||'')}
+async function runSync(){
+  if(syncBusy||!syncOn()||!key)return;syncBusy=true;setSync('busy');
+  try{
+    while(syncQ.length&&key&&syncOn()){
+      const op=syncQ[0];
+      if(op.k==='item'){const p='vault/items/'+op.id;if(op.del)await ghDel(p);else{const o=await dbGet('items',op.id);if(o)await ghPut(p,pack(o))}}
+      else if(op.k==='blob'){const p='vault/blobs/'+op.id;if(op.del)await ghDel(p);else{const o=await dbGet('blobs',op.id);if(o){if(o.data.byteLength>CLOUD_MAX)toast('Katta fayl (40 MB+) faqat shu qurilmada saqlandi');else await ghPut(p,pack(o))}}}
+      else if(op.k==='meta')await ghPut('vault/meta.json',enc.encode(JSON.stringify(await metaPack())));
+      else if(op.k==='pub')await writePub();
+      syncQ.shift();await saveSync();
+    }
+    if(key)setSync('ok');
+  }catch(e){console.error(e);if(key){setSync('err',e.status===401?'GitHub token yaroqsiz yoki muddati tugagan':"Internet yoki GitHub bilan muammo");if(e.status===401||e.status===403)toast("⚠️ GitHub token ishlamayapti. ⚙️ → ☁️ Bulut bo'limida yangilang")}}
+  finally{syncBusy=false}
+}
+async function syncPull(){
+  if(!syncOn()||!key||syncBusy)return;syncBusy=true;setSync('busy');let changed=false,ok=true;
+  try{
+    let tree=[];try{tree=(await (await gh(`${rp()}/git/trees/HEAD?recursive=1`)).json()).tree||[]}catch(e){if(e.status!==409&&e.status!==404)throw e}
+    const remote={};for(const t of tree)if(t.type==='blob'&&t.path.startsWith('vault/'))remote[t.path]=t.sha;
+    const pend=new Set(syncQ.map(o=>o.k+':'+(o.id||''))),mp='vault/meta.json';
+    if(remote[mp]&&remote[mp]!==smap[mp]&&!pend.has('meta:')){
+      const j=JSON.parse(dec.decode(await ghRaw(mp))),lm=await dbGet('meta','m');
+      if(j.salt!==b64(lm.salt)){syncBusy=false;await lock();setCloudMode();$('#lockMsg').textContent="Parol boshqa qurilmada almashtirilgan. Yangi parol bilan kiring";return}
+      if(j.cfg){const c={iv:unb64(j.cfg.iv),data:unb64(j.cfg.data).buffer};try{const nc=await decJSON(key,c);await dbPut('meta','cfg',c);cfg={...nc,sync:nc.sync||cfg.sync}}catch{}}
+      smap[mp]=remote[mp];
+    }
+    for(const[p,sha]of Object.entries(remote)){
+      if(p.startsWith('vault/blobs/')){if(!smap[p])smap[p]=sha;continue}
+      if(!p.startsWith('vault/items/'))continue;const id=p.slice(12);
+      if(smap[p]===sha||pend.has('item:'+id))continue;
+      const o=unpack(await ghRaw(p));
+      try{const it=await decJSON(key,o);await dbPut('items',id,o);const i=items.findIndex(x=>x.id===id);i>=0?items[i]=it:items.push(it);smap[p]=sha;changed=true}catch{}
+    }
+    for(const it of [...items]){
+      const p='vault/items/'+it.id;if(pend.has('item:'+it.id))continue;
+      if(smap[p]&&!remote[p]){await dbDel('items',it.id);await dbDel('blobs',it.id);delete smap[p];delete smap['vault/blobs/'+it.id];items=items.filter(x=>x.id!==it.id);changed=true}
+      else if(!smap[p]&&!remote[p]){if(it.type==='file')syncQ.push({k:'blob',id:it.id});syncQ.push({k:'item',id:it.id})}
+    }
+    if(!remote[mp]&&!pend.has('meta:'))syncQ.push({k:'meta',id:''});
+    await saveSync();
+  }catch(e){ok=false;console.error(e);if(key)setSync('err',e.status===401?'GitHub token yaroqsiz yoki muddati tugagan':"Internet yoki GitHub bilan muammo")}
+  finally{syncBusy=false}
+  if(!key)return;if(changed&&modalEl.hidden&&lb.hidden)refresh();if(ok){setSync('ok');runSync()}
+}
+setInterval(()=>{if(key&&syncOn()&&!syncQ.length&&!document.hidden)syncPull()},60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&key&&syncOn())syncPull()});
+$('#syncBtn').onclick=async()=>{await runSync();await syncPull();toast(syncQ.length?`Navbatda ${syncQ.length} ta o'zgarish`:'☁️ Bulut bilan sinxron ✓')};
+const TOKEN_URL='https://github.com/settings/personal-access-tokens/new';
+function cloudSettings(){
+  if(syncOn()){
+    modal(`<h3>☁️ Bulut sinxronlash yoqilgan</h3>
+    <p class="muted" style="line-height:1.6">Ma'lumotlar shifrlangan holda <b>${esc(cfg.sync.owner)}/${esc(cfg.sync.repo)}</b> maxfiy repozitoriyida saqlanadi. Boshqa qurilmada saytni oching → <b>☁️ Boshqa qurilmadagi seyfimga kirish</b> → parolingiz${cfg.totp?' → Authenticator kodi':''}.</p>
+    <p class="meta" style="margin-top:10px">Navbatdagi o'zgarishlar: ${syncQ.length} ta</p>
+    <div class="set" style="margin-top:14px"><button class="btn" id="cNow">🔄 Hozir sinxronlash</button>
+    <form id="ctf" class="set" style="margin:0"><input id="ctok" type="password" autocomplete="off" placeholder="Yangi GitHub token (muddati tugasa)"><button class="btn">🔑 Tokenni yangilash</button></form>
+    <button class="btn danger" id="cOff">Bu qurilmada sinxronlashni o'chirish</button></div>
+    <div class="row"><button class="btn" data-close>Yopish</button></div>`);
+    $('#cNow').onclick=()=>{closeModal();$('#syncBtn').click()};
+    $('#ctf').onsubmit=async e=>{e.preventDefault();const t=$('#ctok').value.trim();if(t.length<20)return toast('Tokenni to\'liq kiriting');
+      try{await gh(rp(),{},t)}catch{return toast("Bu token bilan repozitoriyga kirib bo'lmadi")}
+      cfg.sync.token=t;await saveCfg();enqueue({k:'pub',id:''});closeModal();toast('Token yangilandi ✅')};
+    $('#cOff').onclick=async()=>{if(!confirm("Bu qurilma bulut bilan sinxronlanmaydi. Bulutdagi nusxa o'chmaydi. Davom etasizmi?"))return;delete cfg.sync;await dbPut('meta','cfg',await encJSON(key,cfg));syncQ=[];await saveSync();setSync('ok');closeModal();toast("Sinxronlash o'chirildi")};
+    return;
+  }
+  modal(`<h3>☁️ Bulut sinxronlashni yoqish</h3>
+  <p class="muted" style="line-height:1.6">Yoqilgandan keyin seyfingizga <b>istalgan qurilmadan</b> parolingiz bilan kirasiz. Ma'lumotlar shu qurilmada shifrlanib, maxfiy GitHub repozitoriyingizga faqat shifrlangan holda yuklanadi.</p>
+  <p class="note">🔑 Parolingiz endi asosiy himoya bo'ladi, shuning uchun u <b>kamida 10 belgi, harf va raqam aralash</b> bo'lishi kerak. Kerak bo'lsa avval ⚙️ → Kirish kodini almashtiring.</p>
+  <p class="muted" style="margin-top:12px"><b>GitHub token olish</b> (bir marta):</p>
+  <ol class="steps"><li><a href="${TOKEN_URL}" target="_blank" rel="noopener">Shu havolani oching</a> (GitHub'ga kirgan bo'ling)</li>
+  <li><b>Token name</b>: Seyf · <b>Expiration</b>: No expiration (yoki 1 yil)</li>
+  <li><b>Repository access</b> → <b>Only select repositories</b> → <b>seyf</b> va <b>seyf-data</b> ni tanlang</li>
+  <li><b>Permissions</b> → <b>Contents</b> → <b>Read and write</b></li>
+  <li><b>Generate token</b> → tokenni nusxalab, pastga qo'ying</li></ol>
+  <form id="cf" class="set"><input id="cpw" type="password" autocomplete="off" placeholder="Seyf parolingiz (tasdiqlash uchun)" required>
+  <input id="ctk" type="password" autocomplete="off" placeholder="GitHub token (github_pat_...)" required>
+  <input id="crp" value="seyf-data" placeholder="Maxfiy repozitoriy nomi">
+  <p class="msg" id="cm"></p><div class="row"><button type="button" class="btn" data-close>Bekor qilish</button><button class="btn primary" id="cgo">Yoqish</button></div></form>`);
+  $('#cf').onsubmit=async e=>{
+    e.preventDefault();const cm=$('#cm'),pw=$('#cpw').value,tok=$('#ctk').value.trim(),repo=$('#crp').value.trim()||'seyf-data',go=$('#cgo');
+    const m=await dbGet('meta','m');try{await decJSON(await deriveKey(pw,m.salt),m.verifier)}catch{return cm.textContent="Parol noto'g'ri"}
+    if(!strongPw(pw))return cm.textContent="Parolingiz kuchsiz. Avval ⚙️ → Kirish kodini almashtirish orqali kamida 10 belgili (harf+raqam) parol qo'ying";
+    if(!pubRepo())return cm.textContent="Bulut faqat github.io manzilidagi saytda ishlaydi";
+    go.disabled=true;cm.textContent='';go.textContent='Tekshirilmoqda...';
+    try{
+      let owner;try{owner=(await (await gh('/user',{},tok)).json()).login}catch{throw new Error("Token noto'g'ri yoki muddati tugagan")}
+      let info;try{info=await (await gh(`/repos/${owner}/${repo}`,{},tok)).json()}catch{throw new Error(`«${repo}» repozitoriyi topilmadi yoki tokenga unga ruxsat berilmagan`)}
+      if(!info.private)throw new Error(`«${repo}» repozitoriyi Private (maxfiy) bo'lishi shart`);
+      try{const ex=await (await gh(`/repos/${owner}/${repo}/contents/vault/meta.json`,{headers:{Accept:'application/vnd.github.raw'}},tok)).json();if(ex.salt!==b64(m.salt))throw new Error('other')}
+      catch(er){if(er.message==='other')throw new Error("Bu repozitoriyda boshqa seyf bor. Bu qurilmada «☁️ Boshqa qurilmadagi seyfimga kirish» dan foydalaning");if(er.status!==404)throw er}
+      const prev=cfg.sync;cfg.sync={owner,repo,token:tok};
+      try{await writePub()}catch(er){cfg.sync=prev;throw new Error(er.status===403||er.status===404?"Tokenga «seyf» repozitoriyiga yozish ruxsati berilmagan (3-qadamni tekshiring)":"Bulutga yozib bo'lmadi")}
+      smap={};syncQ=[];await dbPut('meta','cfg',await encJSON(key,cfg));
+      const ops=[{k:'meta',id:''}];for(const it of items){if(it.type==='file')ops.push({k:'blob',id:it.id});ops.push({k:'item',id:it.id})}
+      enqueue(...ops);setSync('busy');closeModal();toast('☁️ Bulut yoqildi! Ma\'lumotlar yuklanmoqda...');
+    }catch(er){console.error(er);cm.textContent=er.message||'Xato yuz berdi'}
+    finally{go.disabled=false;go.textContent='Yoqish'}
+  };
 }
 
 /* ---------- AI yordamchi ---------- */
